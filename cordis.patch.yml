@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-draft-keepalive
+      name: 'dsh-draft-keepalive'
+      config: {}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Draft keep alive",
+    "description": "Paste an image, switch to another conversation, come back: the unsent image or file is still in the composer. Nothing to click or configure, and no extra UI appears."
+  }
+}
