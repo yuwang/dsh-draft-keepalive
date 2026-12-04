@@ -7,9 +7,9 @@
 [![GitHub issues](https://img.shields.io/github/issues/yuwang/dsh-draft-keepalive)](https://github.com/yuwang/dsh-draft-keepalive/issues)
 [![license](https://img.shields.io/github/license/yuwang/dsh-draft-keepalive)](https://github.com/yuwang/dsh-draft-keepalive/blob/main/LICENSE)
 
-**Keeps unsent draft attachments across conversation switches.** Paste an image, look at another conversation, come back: it is still in the composer.
+**Keeps unsent draft attachments across conversation switches, and lets you page through them once enlarged.** Paste an image, look at another conversation, come back: it is still in the composer, and a click opens a viewer with previous/next.
 
-**切走再切回来，输入框里还没发送的图片和文件还在。**
+**切走再切回来，输入框里还没发送的图片和文件还在；点开放大后能左右翻页。**
 
 如果它帮到你，欢迎到 [GitHub](https://github.com/yuwang/dsh-draft-keepalive) 点个 Star、到 [Issues](https://github.com/yuwang/dsh-draft-keepalive/issues/new) 提问题，也欢迎直接提交 PR。
 
@@ -30,7 +30,22 @@ DSH 会按会话保存**文字**草稿，但还没发送的图片和文件只存
 | 手动删掉附件 | 立刻删掉记录 |
 | 切走后一直不回来 | 记录 7 天后自动清理 |
 
-它是**纯后台**插件：没有新增按钮、标签页或面板，界面上看不到任何变化。它只是不让附件被丢掉，展示仍然由 DSH 原本的附件栏负责。
+保留这部分的动作完全在后台，没有新增按钮或面板。输入框上方的附件栏改由本插件渲染（外观与行为照原生复刻），这样才能让「点开放大」进入本插件的可翻页视图。
+
+## 点开放大后能左右翻
+
+点输入框里的草稿图片，会打开一个放大视图：
+
+```
+‹        [        大图        ]        ›
+                2 / 5    关闭
+```
+
+- 两侧箭头或键盘 **← / →** 切换，到两端回环；底部显示「第几张 / 共几张」。
+- **Esc** 或点遮罩关闭。
+- 放大视图渲染在整页浮层上，不会被输入框卡片裁切。
+- 附件栏本身仍是 64px 缩略图 + 隐藏滚动条 + 边缘翻页箭头 + 删除按钮 + 上传进度条，外观照原生实现复刻。
+- 计数与按钮文案跟随界面语言。
 
 ## 安装
 
@@ -67,6 +82,8 @@ dsh plugin --profile desktop add /path/to/dsh-draft-keepalive
 
 ## 已知边界
 
+- 放大翻页只作用于**未发送**的草稿图片。已经发出去的历史消息图片仍是 DSH 原生的单图灯箱——那一层要改同样得接管原生渲染槽位，本插件暂不做。
+- 附件栏由本插件接管（`conversation.input.attachments`），属于**阴影原生 UI**：DSH 升级后若原生附件栏改了行为或观感，本插件不会自动跟随。拒绝提示简化为 `title`，文件卡片为近似复刻。
 - 附件的字节存在**本机浏览器的 IndexedDB** 里，不上传、不跨设备同步；换一台机器或换一个浏览器就看不到。
 - 只会保留你没发送的附件；发送成功或手动删除后，记录立即清除，不会再回填。
 - 单个会话最多存 **25 MB**，超过就不再持久化（回退成 DSH 原本行为）；最多保留 **40 个**会话；**7 天**未变动的记录会被清理。

@@ -3,6 +3,47 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
 
+    /** Locale namespace for this plugin's own copy. */
+    const NS = 'dsh-draft-keepalive'
+
+    /** UI copy for the rail and the enlarged viewer. */
+    const DICTS = {
+      en: {
+        'rail.group': 'Unsent attachments',
+        'rail.scrollLeft': 'Scroll attachments left',
+        'rail.scrollRight': 'Scroll attachments right',
+        'image.pending': 'Pending image',
+        'image.remove': 'Remove {name}',
+        'image.openOriginal': 'View larger',
+        'file.label': 'File',
+        'file.retry': 'Retry uploading {name}',
+        'file.uploadFailed': 'Upload failed',
+        'drop.title': 'Drop files or images here',
+        'viewer.label': 'Image viewer',
+        'viewer.prev': 'Previous image',
+        'viewer.next': 'Next image',
+        'viewer.close': 'Close',
+        'viewer.counter': '{index} / {total}',
+      },
+      zh: {
+        'rail.group': '未发送的附件',
+        'rail.scrollLeft': '向左滚动附件',
+        'rail.scrollRight': '向右滚动附件',
+        'image.pending': '待发送图片',
+        'image.remove': '移除 {name}',
+        'image.openOriginal': '查看大图',
+        'file.label': '文件',
+        'file.retry': '重新上传 {name}',
+        'file.uploadFailed': '上传失败',
+        'drop.title': '拖入文件或图片即可添加',
+        'viewer.label': '图片查看',
+        'viewer.prev': '上一张',
+        'viewer.next': '下一张',
+        'viewer.close': '关闭',
+        'viewer.counter': '{index} / {total}',
+      },
+    }
+
     /** IndexedDB database and object store holding one record per Session. */
     const DB_NAME = 'dsh-draft-keepalive'
     const STORE = 'drafts'
@@ -15,9 +56,26 @@ window.__ModuleLoader__.load({
     /** Records older than this are dropped on the next write. */
     const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 
-    /** Assigned by `apply`; the component reads them through this closure. */
+    /** Assigned by `apply`. */
     let conversation
     let sessions
+    let t = key => key
+
+    /** Enlarged viewer state shared by the rail (opener) and the overlay (renderer). */
+    const viewer = {
+      state: null,
+      listeners: new Set(),
+      open(items, index) { this.state = { items, index }; this.emit() },
+      move(delta) {
+        if (this.state === null) return
+        const total = this.state.items.length
+        this.state = { ...this.state, index: (this.state.index + delta + total) % total }
+        this.emit()
+      },
+      close() { this.state = null; this.emit() },
+      emit() { for (const listener of [...this.listeners]) listener() },
+      subscribe(listener) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } },
+    }
 
     let opening = null
 
@@ -29,10 +87,7 @@ window.__ModuleLoader__.load({
       if (opening !== null) return opening
       opening = new Promise((resolve) => {
         try {
-          if (typeof indexedDB === 'undefined') {
-            resolve(null)
-            return
-          }
+          if (typeof indexedDB === 'undefined') { resolve(null); return }
           const request = indexedDB.open(DB_NAME, 1)
           request.onupgradeneeded = () => {
             const database = request.result
@@ -43,9 +98,7 @@ window.__ModuleLoader__.load({
           request.onsuccess = () => { resolve(request.result) }
           request.onerror = () => { resolve(null) }
           request.onblocked = () => { resolve(null) }
-        } catch (_error) {
-          resolve(null)
-        }
+        } catch (_error) { resolve(null) }
       })
       return opening
     }
@@ -70,9 +123,7 @@ window.__ModuleLoader__.load({
           transaction.oncomplete = () => { resolve(result) }
           transaction.onerror = () => { resolve(undefined) }
           transaction.onabort = () => { resolve(undefined) }
-        } catch (_error) {
-          resolve(undefined)
-        }
+        } catch (_error) { resolve(undefined) }
       })
     }
 
@@ -125,10 +176,7 @@ window.__ModuleLoader__.load({
     async function persistDraft(sessionId, ids) {
       if (sessionId === undefined) return
       try {
-        if (ids.length === 0) {
-          await deleteRecord(sessionId)
-          return
-        }
+        if (ids.length === 0) { await deleteRecord(sessionId); return }
         const files = await serializeAttachments(ids)
         if (files === null || files.length === 0) return
         await writeRecord({ sessionId, savedAt: Date.now(), files })
@@ -162,11 +210,43 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** Inline styles; rendered as an element so unmounting removes them. */
+    const STYLE = `
+.dsh-dk-rail{min-width:0;padding:2px 10px 0;margin-bottom:-6px}
+.dsh-dk-root{position:relative;min-width:0}
+.dsh-dk-track{display:flex;align-items:stretch;gap:10px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+.dsh-dk-track::-webkit-scrollbar{display:none}
+.dsh-dk-item{flex:none;height:64px;position:relative;width:64px}
+.dsh-dk-thumb{width:64px;height:64px;padding:0;overflow:hidden;border:.5px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-2);cursor:zoom-in}
+.dsh-dk-thumb img{display:block;width:100%;height:100%;object-fit:cover}
+.dsh-dk-thumb[data-failed]{border-color:var(--dsw-alias-state-error-primary);cursor:pointer}
+.dsh-dk-thumb[data-failed] img{opacity:.4}
+.dsh-dk-remove{position:absolute;top:4px;right:4px;z-index:1;display:grid;place-items:center;width:18px;height:18px;padding:0;border:none;border-radius:50%;background:var(--dsw-alias-button-contrast-fill,#000c);color:var(--dsw-alias-label-primary-inverted,#fff);cursor:pointer}
+.dsh-dk-track-progress{position:absolute;right:8px;bottom:6px;left:8px;overflow:hidden;height:2px;border-radius:1px;background:var(--dsw-alias-bg-overlay);pointer-events:none}
+.dsh-dk-track-progress span{display:block;height:100%;border-radius:inherit;background:var(--dsw-alias-brand-primary)}
+.dsh-dk-file{width:240px;height:64px;display:flex;flex-direction:column;justify-content:center;gap:2px;padding:8px 24px 8px 10px;border:.5px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-2);overflow:hidden;text-align:left}
+.dsh-dk-file-name{font-size:13px;color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsh-dk-file-meta{font-size:11px;color:var(--dsw-alias-label-secondary)}
+.dsh-dk-arrow{position:absolute;top:50%;transform:translateY(-50%);z-index:2;display:grid;place-items:center;width:20px;height:20px;padding:0;border:0;border-radius:50%;background:var(--dsw-alias-bg-overlay);color:var(--dsw-alias-label-secondary);cursor:pointer;box-shadow:0 1px 3px #0002}
+.dsh-dk-arrow[data-side=left]{left:-6px}
+.dsh-dk-arrow[data-side=right]{right:-6px}
+.dsh-dk-drop{position:fixed;inset:0;z-index:60;display:grid;place-items:center;background:color-mix(in srgb,var(--dsw-alias-bg-base) 72%,transparent);backdrop-filter:blur(2px)}
+.dsh-dk-drop-card{padding:18px 26px;border:1px dashed var(--dsw-alias-border-l2);border-radius:14px;background:var(--dsw-alias-bg-overlay);color:var(--dsw-alias-label-primary);font-size:13px}
+.dsh-dk-viewer{position:fixed;inset:0;z-index:70;display:grid;place-items:center;background:#000c}
+.dsh-dk-viewer-img{max-width:min(92vw,1600px);max-height:86vh;object-fit:contain;border-radius:8px;box-shadow:0 12px 40px #0008}
+.dsh-dk-viewer-btn{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:44px;display:grid;place-items:center;padding:0;border:0;border-radius:50%;background:#ffffff1f;color:#fff;font-size:22px;line-height:1;cursor:pointer}
+.dsh-dk-viewer-btn:hover{background:#ffffff33}
+.dsh-dk-viewer-btn[data-side=left]{left:24px}
+.dsh-dk-viewer-btn[data-side=right]{right:24px}
+.dsh-dk-viewer-bar{position:absolute;bottom:24px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:14px;padding:8px 14px;border-radius:999px;background:#000000b3;color:#fff;font-size:13px;font-variant-numeric:tabular-nums}
+.dsh-dk-viewer-close{border:0;background:transparent;color:#fff;font-size:13px;cursor:pointer;padding:0}
+`
+
     /**
-     * Invisible Session dock entry: mirrors unsent draft attachments into IndexedDB
-     * and rebuilds them on return through the official draft channel.
-     * @param props - Session props, the `useInput` hook, and the input action face.
-     * @returns null, so the entry adds no layout.
+     * Dock sentinel: mirrors unsent attachments into IndexedDB and restores them.
+     * Renders nothing.
+     * @param props - Session props and the input action face.
+     * @returns null.
      */
     function DraftKeepAlive(props) {
       const sessionId = props.sessionId
@@ -175,13 +255,10 @@ window.__ModuleLoader__.load({
       const ids = Array.isArray(input.attachmentIds) ? input.attachmentIds : []
       const key = ids.join(',')
       const usable = actions !== undefined && typeof actions.addAttachments === 'function'
-      /** Mount-time restore owns the stored record until it settles. */
       const settled = React.useRef(!usable)
-      /** Latest ids, so an unmount can flush what the user still had. */
       const latest = React.useRef({ sessionId, ids })
       latest.current = { sessionId, ids }
 
-      // Restore once per mounted Session, before any persist can clear the record.
       React.useEffect(() => {
         if (!usable || sessionId === undefined) return undefined
         let cancelled = false
@@ -190,9 +267,6 @@ window.__ModuleLoader__.load({
         return () => { cancelled = true }
       }, [usable, sessionId])
 
-      // Mirror the draft shortly after it changes. An empty draft only clears the
-      // stored record once the mount-time restore has read it; a populated one can
-      // be written immediately.
       React.useEffect(() => {
         if (!usable) return undefined
         if (ids.length === 0 && !settled.current) return undefined
@@ -200,7 +274,6 @@ window.__ModuleLoader__.load({
         return () => { clearTimeout(timer) }
       }, [usable, sessionId, key])
 
-      // Flush the last known draft when this Session's composer goes away.
       React.useEffect(() => () => {
         if (!usable) return
         const { sessionId: id, ids: last } = latest.current
@@ -211,20 +284,349 @@ window.__ModuleLoader__.load({
       return null
     }
 
+    /**
+     * Replacement composer rail: the shipped thumbnails and file cards, with a
+     * zoom-in that opens this plugin's own viewer instead of the single-image one.
+     * @param props - owner attachment props plus the injected file-drag reader.
+     * @returns the rail, the drop hint, and nothing when the draft is empty.
+     */
+    function ComposerRail(props) {
+      const attachments = Array.isArray(props.attachments) ? props.attachments : []
+      const uploads = props.uploads ?? {}
+      const canAcceptDrop = props.canAcceptDrop === true
+      const [dragActive, setDragActive] = React.useState(false)
+      const depth = React.useRef(0)
+      const trackRef = React.useRef(null)
+      const [edges, setEdges] = React.useState({ left: false, right: false })
+
+      const images = React.useMemo(
+        () => attachments
+          .filter(attachment => attachment.kind === 'image' && typeof attachment.previewUrl === 'string')
+          .map(attachment => ({
+            id: attachment.id,
+            src: attachment.previewUrl,
+            name: attachment.file?.name ?? '',
+          })),
+        [attachments.map(attachment => attachment.id).join(',')],
+      )
+
+      const updateEdges = React.useCallback(() => {
+        const element = trackRef.current
+        if (element === null) return
+        const left = element.scrollLeft > 1
+        const right = element.scrollLeft < element.scrollWidth - element.clientWidth - 1
+        setEdges(previous => (previous.left === left && previous.right === right ? previous : { left, right }))
+      }, [])
+
+      React.useEffect(() => {
+        if (attachments.length === 0) return undefined
+        updateEdges()
+        const element = trackRef.current
+        if (element === null) return undefined
+        const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateEdges)
+        observer?.observe(element)
+        return () => { observer?.disconnect() }
+      }, [attachments.length, updateEdges])
+
+      // Whole-page drop intake, matching the shipped overlay's contract.
+      React.useEffect(() => {
+        const onDragEnter = (event) => {
+          if (!canAcceptDrop || !hasFiles(event)) return
+          event.preventDefault()
+          depth.current += 1
+          setDragActive(true)
+        }
+        const onDragOver = (event) => {
+          if (!canAcceptDrop || !hasFiles(event)) return
+          event.preventDefault()
+        }
+        const onDragLeave = (event) => {
+          if (!canAcceptDrop || !hasFiles(event)) return
+          depth.current = Math.max(0, depth.current - 1)
+          if (depth.current === 0) setDragActive(false)
+        }
+        const onDrop = (event) => {
+          depth.current = 0
+          setDragActive(false)
+          if (!canAcceptDrop || !hasFiles(event)) return
+          event.preventDefault()
+          const files = collectFiles(event, props.readFileDrag)
+          if (files.length > 0) props.onAddFiles(files, new Set())
+        }
+        document.addEventListener('dragenter', onDragEnter)
+        document.addEventListener('dragover', onDragOver)
+        document.addEventListener('dragleave', onDragLeave)
+        document.addEventListener('drop', onDrop)
+        return () => {
+          document.removeEventListener('dragenter', onDragEnter)
+          document.removeEventListener('dragover', onDragOver)
+          document.removeEventListener('dragleave', onDragLeave)
+          document.removeEventListener('drop', onDrop)
+        }
+      }, [canAcceptDrop, props.onAddFiles, props.readFileDrag])
+
+      if (attachments.length === 0 && !dragActive) return null
+
+      const page = (direction) => {
+        const element = trackRef.current
+        if (element === null) return
+        element.scrollBy({ left: direction * Math.max(element.clientWidth - 64, 200), behavior: 'smooth' })
+      }
+
+      return React.createElement(React.Fragment, null,
+        React.createElement('style', { key: 'style' }, STYLE),
+        dragActive
+          ? React.createElement('div', { key: 'drop', className: 'dsh-dk-drop' },
+            React.createElement('div', { className: 'dsh-dk-drop-card' }, t('drop.title')))
+          : null,
+        attachments.length === 0
+          ? null
+          : React.createElement('div', { key: 'rail', className: 'dsh-dk-rail' },
+            React.createElement('div', { className: 'dsh-dk-root' },
+              edges.left
+                ? React.createElement('button', {
+                  type: 'button', className: 'dsh-dk-arrow', 'data-side': 'left',
+                  'aria-label': t('rail.scrollLeft'), onClick: () => { page(-1) },
+                }, '\u2039')
+                : null,
+              React.createElement('div', {
+                className: 'dsh-dk-track',
+                role: 'group',
+                'aria-label': t('rail.group'),
+                ref: trackRef,
+                onScroll: updateEdges,
+              }, attachments.map((attachment, position) => renderAttachment({
+                attachment,
+                upload: uploads[attachment.id],
+                t,
+                onRemove: () => { props.onRemoveAttachment(attachment.id) },
+                onRetry: () => { props.onRetryFile(attachment.id) },
+                onOpen: attachment.kind === 'image'
+                  ? () => {
+                    const index = images.findIndex(image => image.id === attachment.id)
+                    if (index >= 0) viewer.open(images, index)
+                  }
+                  : undefined,
+                position,
+              }))),
+              edges.right
+                ? React.createElement('button', {
+                  type: 'button', className: 'dsh-dk-arrow', 'data-side': 'right',
+                  'aria-label': t('rail.scrollRight'), onClick: () => { page(1) },
+                }, '\u203a')
+                : null)))
+    }
+
+    /**
+     * Render one rail attachment.
+     * @param input - attachment, upload state and callbacks.
+     * @returns the thumbnail or file card element.
+     */
+    function renderAttachment(input) {
+      const { attachment, upload, onRemove, onRetry, onOpen, position } = input
+      const uploading = upload?.status === 'uploading'
+      const failed = upload?.status === 'error'
+      const progress = React.createElement('span', { className: 'dsh-dk-track-progress', key: 'progress' },
+        React.createElement('span', {
+          style: uploading && upload.total !== undefined && upload.total > 0
+            ? { width: `${String(Math.min(1, upload.loaded / upload.total) * 100)}%` }
+            : { width: '35%' },
+        }))
+
+      if (attachment.kind === 'file') {
+        return React.createElement('div', { className: 'dsh-dk-item', key: attachment.id },
+          React.createElement('button', {
+            type: 'button',
+            className: 'dsh-dk-file',
+            title: failed ? t('file.uploadFailed') : attachment.file.name,
+            onClick: failed ? onRetry : undefined,
+          },
+          React.createElement('span', { className: 'dsh-dk-file-name' }, attachment.file.name || t('file.label')),
+          React.createElement('span', { className: 'dsh-dk-file-meta' },
+            failed ? t('file.uploadFailed') : uploading ? '' : `${String(Math.max(1, Math.round(attachment.file.size / 1024)))} KB`),
+          uploading ? progress : null),
+          React.createElement('button', {
+            type: 'button',
+            className: 'dsh-dk-remove',
+            'aria-label': t('image.remove', { name: attachment.file.name || t('file.label') }),
+            onClick: onRemove,
+          }, '\u00d7'))
+      }
+
+      const name = attachment.file.name || t('image.pending')
+      return React.createElement('div', { className: 'dsh-dk-item', key: attachment.id },
+        React.createElement('button', {
+          type: 'button',
+          className: 'dsh-dk-thumb',
+          title: failed ? t('file.uploadFailed') : t('image.openOriginal'),
+          'data-failed': failed ? 'true' : undefined,
+          onClick: failed ? onRetry : onOpen,
+        }, React.createElement('img', { src: attachment.previewUrl, alt: name })),
+        uploading ? progress : null,
+        React.createElement('button', {
+          type: 'button',
+          className: 'dsh-dk-remove',
+          'aria-label': t('image.remove', { name }),
+          onClick: onRemove,
+        }, '\u00d7'))
+    }
+
+    /**
+     * Root overlay hosting the enlarged viewer above every column.
+     * @returns the viewer markup, or null while closed.
+     */
+    function DraftViewer() {
+      // Re-render on every viewer change: opening, stepping, and closing all
+      // publish through this subscription, so the index must drive a render too.
+      const [, bump] = React.useState(0)
+
+      React.useEffect(() => {
+        return viewer.subscribe(() => { bump(previous => previous + 1) })
+      }, [])
+
+      const state = viewer.state
+
+      React.useEffect(() => {
+        if (state === null) return undefined
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') { viewer.close(); return }
+          if (event.key === 'ArrowLeft') { event.preventDefault(); viewer.move(-1); return }
+          if (event.key === 'ArrowRight') { event.preventDefault(); viewer.move(1) }
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => { window.removeEventListener('keydown', onKeyDown) }
+      }, [state === null])
+
+      if (state === null || state.items.length === 0) return null
+      const total = state.items.length
+      const current = state.items[Math.min(state.index, total - 1)]
+
+      return React.createElement(React.Fragment, null,
+        React.createElement('style', { key: 'style' }, STYLE),
+        React.createElement('div', {
+          key: 'viewer',
+          className: 'dsh-dk-viewer',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': t('viewer.label'),
+          onClick: (event) => { if (event.target === event.currentTarget) viewer.close() },
+        },
+        React.createElement('img', { className: 'dsh-dk-viewer-img', src: current.src, alt: current.name }),
+        total > 1
+          ? React.createElement('button', {
+            type: 'button', className: 'dsh-dk-viewer-btn', 'data-side': 'left',
+            'aria-label': t('viewer.prev'), onClick: (event) => { event.stopPropagation(); viewer.move(-1) },
+          }, '\u2039')
+          : null,
+        total > 1
+          ? React.createElement('button', {
+            type: 'button', className: 'dsh-dk-viewer-btn', 'data-side': 'right',
+            'aria-label': t('viewer.next'), onClick: (event) => { event.stopPropagation(); viewer.move(1) },
+          }, '\u203a')
+          : null,
+        React.createElement('div', { className: 'dsh-dk-viewer-bar', onClick: event => { event.stopPropagation() } },
+          t('viewer.counter', { index: Math.min(state.index, total - 1) + 1, total }),
+          React.createElement('button', {
+            type: 'button', className: 'dsh-dk-viewer-close', onClick: () => { viewer.close() },
+          }, t('viewer.close')))))
+    }
+
+    /**
+     * Whether a drag event can carry files.
+     * @param event - drag event.
+     * @returns true when files are involved.
+     */
+    function hasFiles(event) {
+      const types = event.dataTransfer?.types
+      if (types === undefined || types === null) return false
+      return Array.from(types).includes('Files')
+    }
+
+    /**
+     * Collect dropped files, honoring an internal drag token when available.
+     * @param event - drop event.
+     * @param readFileDrag - optional internal-drag reader.
+     * @returns the files to intake.
+     */
+    function collectFiles(event, readFileDrag) {
+      const files = []
+      try {
+        if (typeof readFileDrag === 'function') {
+          const internal = readFileDrag(event.dataTransfer)
+          if (internal !== undefined && internal !== null) files.push(internal)
+        }
+      } catch (_error) { /* token absent: fall through to plain files */ }
+      const dropped = event.dataTransfer?.files
+      if (dropped !== undefined && dropped !== null) {
+        for (const file of Array.from(dropped)) {
+          if (!files.includes(file)) files.push(file)
+        }
+      }
+      return files
+    }
+
     return {
       inject: ['slots', 'sessions'],
       apply(ctx) {
+        /**
+         * Run one registration without letting it take the others down.
+         * @param label - name used in the warning.
+         * @param run - the registration to attempt.
+         */
+        const guard = (label, run) => {
+          try {
+            run()
+          } catch (error) {
+            console.warn(`[dsh-draft-keepalive] ${label} unavailable:`, error)
+          }
+        }
+
         conversation = ctx.get('conversation')
         if (conversation === undefined || typeof conversation.createDrafts !== 'function') {
-          console.warn('[dsh-draft-keepalive] conversation service unavailable; plugin inactive')
-          return
+          console.warn('[dsh-draft-keepalive] conversation service unavailable; persistence inactive')
         }
         sessions = ctx.get('sessions')
-        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
-          name: 'conversation.input.dock',
-          id: 'draft-keepalive',
-          order: 90,
-        }, DraftKeepAlive))
+        const locale = ctx.get('locale')
+        if (locale !== undefined && typeof locale.register === 'function' && typeof locale.bind === 'function') {
+          for (const [language, dictionary] of Object.entries(DICTS)) {
+            guard(`${language} dictionary`, () => {
+              ctx.effect(() => locale.register(NS, language, dictionary), `${NS}: ${language} dictionary`)
+            })
+          }
+          t = locale.bind(NS)
+        }
+
+        // Draft persistence: an invisible dock entry, independent of everything else.
+        guard('dock sentinel', () => {
+          ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+            name: 'conversation.input.dock',
+            id: 'draft-keepalive',
+            order: 90,
+          }, DraftKeepAlive))
+        })
+
+        // The enlarged viewer lives on the frame-wide overlay, outside the composer card.
+        guard('viewer overlay', () => {
+          ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+            name: 'shell.overlay',
+            id: 'draft-keepalive-viewer',
+            order: 200,
+          }, DraftViewer))
+        })
+
+        // Replace the shipped composer rail. Lower priority wins in this slot
+        // system (ascending order, first active occupant renders), so going
+        // negative is what actually displaces the shipped rail.
+        guard('composer rail', () => {
+          const fileDrag = ctx.get('fileDrag')
+          ctx.slots.inject('conversation.input.attachments', () => ctx.slots.register({
+            name: 'conversation.input.attachments',
+            priority: -100,
+            ...(fileDrag === undefined || typeof fileDrag.read !== 'function'
+              ? {}
+              : { inject: () => ({ readFileDrag: fileDrag.read }) }),
+          }, ComposerRail))
+        })
       },
     }
   },
