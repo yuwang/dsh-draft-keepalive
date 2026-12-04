@@ -1,7 +1,7 @@
 {
   "name": "dsh-draft-keepalive",
-  "version": "0.1.0",
-  "description": "Keeps the images and files you pasted into a conversation but have not sent yet when you switch to another conversation and come back.",
+  "version": "0.2.0",
+  "description": "Keeps the images and files you pasted into a conversation but have not sent yet when you switch conversations or reload the page.",
   "license": "MIT",
   "type": "module",
   "repository": {
