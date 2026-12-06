@@ -3,6 +3,17 @@
 本文件记录这个插件的所有公开改动。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.3.1] - 2026-12-06
+
+修复放大视图底部显示 `viewer.counter` / `viewer.close` 原始 key 的问题。
+
+### 修复 (Fixed)
+
+- 字典改为直接注册，不再包在 `ctx.effect` 里 —— 此前 effect 被拒时字典缺失，所有文案退化成 key。
+- `t()` 增加自有字典回退：locale 服务缺失、或当前语言没有对应条目时，不再显示 key。
+- 修正循环变量遮蔽，语言回退不再被固定在英文。
+- 支持 `zh-CN` 这类带地区的语言 id。
+
 ## [0.3.0] - 2026-12-04
 
 草稿图片可以点开放大并左右切换；为此接管输入框附件栏。

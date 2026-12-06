@@ -1,6 +1,6 @@
 {
   "name": "dsh-draft-keepalive",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Keeps the images and files you pasted into a conversation but have not sent yet when you switch conversations or reload the page, and opens them enlarged with previous/next paging.",
   "license": "MIT",
   "type": "module",
