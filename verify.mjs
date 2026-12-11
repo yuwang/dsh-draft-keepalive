@@ -250,6 +250,8 @@ async function load({ indexedDB, sessionId = 'session-1', withConversation = tru
     window: {
       __ModuleLoader__: { load: spec => { moduleFactory = spec.factory } },
     },
+    // The rail attaches document-level drag listeners.
+    document: { addEventListener() {}, removeEventListener() {} },
     queueMicrotask,
     setTimeout,
     clearTimeout,
@@ -502,6 +504,66 @@ console.log('restore feeds the official channel')
   await settle(10)
   check('adds the restored draft to the composer', runtime.added.length === 1, JSON.stringify(runtime.added))
   check('restored silently', instance.output === null, JSON.stringify(instance.output))
+}
+
+console.log('refused uploads keep their reason')
+{
+  const find = (node, predicate) => {
+    if (node === null || typeof node !== 'object') return undefined
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const hit = find(child, predicate)
+        if (hit !== undefined) return hit
+      }
+      return undefined
+    }
+    if (predicate(node)) return node
+    return find(node.children, predicate)
+  }
+
+  const image = {
+    id: 'a1',
+    kind: 'image',
+    previewUrl: 'blob:x',
+    file: { name: 'shot.png', size: 2048 },
+  }
+
+  // A refused upload carries a reason: the owner's text must be shown, and the
+  // shipped UI offers no retry for it.
+  {
+    const runtime = await load({ indexedDB: createIndexedDB() })
+    const instance = runtime.mount('conversation.input.attachments', {
+      attachments: [image],
+      uploads: { a1: { status: 'error', reason: 'image-too-large' } },
+      uploadFailureText: reason => `refused:${reason}`,
+      onAddFiles: () => {},
+      onRemoveAttachment: () => {},
+      onRetryFile: () => { throw new Error('refused uploads must not retry') },
+    })
+    const thumb = find(instance.output, node => node.props?.className === 'dsh-dk-thumb')
+    check('shows the refusal text', thumb?.props?.title === 'refused:image-too-large', thumb?.props?.title)
+    check('labels the button with the reason', thumb?.props?.['aria-label'] === 'refused:image-too-large')
+    check('offers no retry for a refused upload', thumb?.props?.onClick === undefined)
+  }
+
+  // A failure without a reason is retryable and keeps the generic label.
+  {
+    const runtime = await load({ indexedDB: createIndexedDB() })
+    let retried = 0
+    const instance = runtime.mount('conversation.input.attachments', {
+      attachments: [image],
+      uploads: { a1: { status: 'error' } },
+      uploadFailureText: reason => `refused:${reason}`,
+      onAddFiles: () => {},
+      onRemoveAttachment: () => {},
+      onRetryFile: () => { retried += 1 },
+    })
+    const thumb = find(instance.output, node => node.props?.className === 'dsh-dk-thumb')
+    check('falls back to the generic label', thumb?.props?.title === 'Upload failed', thumb?.props?.title)
+    check('keeps the retry affordance', typeof thumb?.props?.onClick === 'function')
+    thumb?.props?.onClick?.()
+    check('retry reaches the owner', retried === 1, String(retried))
+  }
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

@@ -504,6 +504,7 @@ window.__ModuleLoader__.load({
                 attachment,
                 upload: uploads[attachment.id],
                 t,
+                failureText: props.uploadFailureText,
                 onRemove: () => { props.onRemoveAttachment(attachment.id) },
                 onRetry: () => { props.onRetryFile(attachment.id) },
                 onOpen: attachment.kind === 'image'
@@ -528,9 +529,15 @@ window.__ModuleLoader__.load({
      * @returns the thumbnail or file card element.
      */
     function renderAttachment(input) {
-      const { attachment, upload, onRemove, onRetry, onOpen, position } = input
+      const { attachment, upload, onRemove, onRetry, onOpen, failureText } = input
       const uploading = upload?.status === 'uploading'
       const failed = upload?.status === 'error'
+      // A refused upload carries a `reason` and cannot be retried; the slot owner
+      // hands us the localized text naming the limit. Dropping it showed a flat
+      // "upload failed" for every refusal, which the takeover used to do.
+      const refused = failed && upload.reason !== undefined
+      const reason = refused && typeof failureText === 'function' ? failureText(upload.reason) : undefined
+      const failureLabel = reason ?? t('file.uploadFailed')
       const progress = React.createElement('span', { className: 'dsh-dk-track-progress', key: 'progress' },
         React.createElement('span', {
           style: uploading && upload.total !== undefined && upload.total > 0
@@ -543,12 +550,13 @@ window.__ModuleLoader__.load({
           React.createElement('button', {
             type: 'button',
             className: 'dsh-dk-file',
-            title: failed ? t('file.uploadFailed') : attachment.file.name,
-            onClick: failed ? onRetry : undefined,
+            title: failed ? failureLabel : attachment.file.name,
+            'aria-label': failed ? failureLabel : undefined,
+            onClick: refused ? undefined : failed ? onRetry : undefined,
           },
           React.createElement('span', { className: 'dsh-dk-file-name' }, attachment.file.name || t('file.label')),
           React.createElement('span', { className: 'dsh-dk-file-meta' },
-            failed ? t('file.uploadFailed') : uploading ? '' : `${String(Math.max(1, Math.round(attachment.file.size / 1024)))} KB`),
+            failed ? failureLabel : uploading ? '' : `${String(Math.max(1, Math.round(attachment.file.size / 1024)))} KB`),
           uploading ? progress : null),
           React.createElement('button', {
             type: 'button',
@@ -563,9 +571,10 @@ window.__ModuleLoader__.load({
         React.createElement('button', {
           type: 'button',
           className: 'dsh-dk-thumb',
-          title: failed ? t('file.uploadFailed') : t('image.openOriginal'),
+          title: failed ? failureLabel : t('image.openOriginal'),
+          'aria-label': failed ? failureLabel : undefined,
           'data-failed': failed ? 'true' : undefined,
-          onClick: failed ? onRetry : onOpen,
+          onClick: refused ? undefined : failed ? onRetry : onOpen,
         }, React.createElement('img', { src: attachment.previewUrl, alt: name })),
         uploading ? progress : null,
         React.createElement('button', {
