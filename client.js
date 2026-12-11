@@ -24,6 +24,7 @@ window.__ModuleLoader__.load({
         'viewer.next': 'Next image',
         'viewer.close': 'Close',
         'viewer.counter': '{index} / {total}',
+        'status.unavailable': 'Draft backup is unavailable, so pasted attachments will not survive switching conversations. Hover for the reason.',
       },
       zh: {
         'rail.group': '未发送的附件',
@@ -41,6 +42,7 @@ window.__ModuleLoader__.load({
         'viewer.next': '下一张',
         'viewer.close': '关闭',
         'viewer.counter': '{index} / {total}',
+        'status.unavailable': '草稿备份不可用，切走会话后粘贴的附件会丢失。悬停可看原因。',
       },
     }
 
@@ -113,6 +115,45 @@ window.__ModuleLoader__.load({
       subscribe(listener) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } },
     }
 
+    /**
+     * Storage health, mirrored into the composer dock.
+     *
+     * Draft persistence used to fail silently: every IndexedDB failure became
+     * `resolve(null)` and the feature degraded to a no-op with nothing in the
+     * UI to show it. Drafts then vanished on the next switch, which reads as
+     * "the plugin stopped working" weeks later. Anything that stops storage now
+     * also reports here, and the dock renders the reason.
+     */
+    const storageStatus = {
+      state: { failed: false, reason: '' },
+      listeners: new Set(),
+      set(next) {
+        if (this.state.failed === next.failed && this.state.reason === next.reason) return
+        this.state = next
+        for (const listener of [...this.listeners]) listener()
+      },
+      subscribe(listener) {
+        this.listeners.add(listener)
+        return () => { this.listeners.delete(listener) }
+      },
+    }
+
+    /**
+     * Record why storage is unusable, once per distinct reason.
+     * @param error - whatever the storage layer threw or reported.
+     */
+    function reportStorageFailure(error) {
+      // `instanceof Error` is realm-bound: an error raised inside another
+      // context (or a plain rejection reason) is not an instance of this
+      // realm's Error, and reading `.message` off it is what actually works.
+      const reason = typeof error?.message === 'string' && error.message !== ''
+        ? error.message
+        : typeof error === 'string' && error !== '' ? error : 'unknown storage error'
+      if (storageStatus.state.failed && storageStatus.state.reason === reason) return
+      console.warn('[dsh-draft-keepalive] storage unavailable:', reason, error)
+      storageStatus.set({ failed: true, reason })
+    }
+
     let opening = null
 
     /**
@@ -123,7 +164,7 @@ window.__ModuleLoader__.load({
       if (opening !== null) return opening
       opening = new Promise((resolve) => {
         try {
-          if (typeof indexedDB === 'undefined') { resolve(null); return }
+          if (typeof indexedDB === 'undefined') { reportStorageFailure('IndexedDB is not available here'); resolve(null); return }
           const request = indexedDB.open(DB_NAME, 1)
           request.onupgradeneeded = () => {
             const database = request.result
@@ -131,10 +172,13 @@ window.__ModuleLoader__.load({
               database.createObjectStore(STORE, { keyPath: 'sessionId' })
             }
           }
-          request.onsuccess = () => { resolve(request.result) }
-          request.onerror = () => { resolve(null) }
-          request.onblocked = () => { resolve(null) }
-        } catch (_error) { resolve(null) }
+          request.onsuccess = () => {
+            console.info('[dsh-draft-keepalive] storage ready')
+            resolve(request.result)
+          }
+          request.onerror = () => { reportStorageFailure(request.error); resolve(null) }
+          request.onblocked = () => { reportStorageFailure('blocked by another window'); resolve(null) }
+        } catch (error) { reportStorageFailure(error); resolve(null) }
       })
       return opening
     }
@@ -157,9 +201,9 @@ window.__ModuleLoader__.load({
             request.onsuccess = () => { result = request.result }
           }
           transaction.oncomplete = () => { resolve(result) }
-          transaction.onerror = () => { resolve(undefined) }
-          transaction.onabort = () => { resolve(undefined) }
-        } catch (_error) { resolve(undefined) }
+          transaction.onerror = () => { reportStorageFailure(transaction.error); resolve(undefined) }
+          transaction.onabort = () => { reportStorageFailure(transaction.error ?? 'transaction aborted'); resolve(undefined) }
+        } catch (error) { reportStorageFailure(error); resolve(undefined) }
       })
     }
 
@@ -291,6 +335,7 @@ window.__ModuleLoader__.load({
       const ids = Array.isArray(input.attachmentIds) ? input.attachmentIds : []
       const key = ids.join(',')
       const usable = actions !== undefined && typeof actions.addAttachments === 'function'
+      if (!usable) reportStorageFailure('inputActions.addAttachments is unavailable in this slot')
       const settled = React.useRef(!usable)
       const latest = React.useRef({ sessionId, ids })
       latest.current = { sessionId, ids }
@@ -317,7 +362,31 @@ window.__ModuleLoader__.load({
         void persistDraft(id, last)
       }, [usable])
 
-      return null
+      const [storage, setStorage] = React.useState(storageStatus.state)
+      React.useEffect(() => {
+        // Read the current state back before subscribing: the restore effect
+        // above runs first and can report a failure synchronously, which would
+        // otherwise be delivered while nothing was listening.
+        setStorage(storageStatus.state)
+        return storageStatus.subscribe(() => { setStorage(storageStatus.state) })
+      }, [])
+
+      if (!storage.failed) return null
+      return React.createElement('div', {
+        className: 'dsh-dk-notice',
+        role: 'status',
+        title: storage.reason,
+        style: {
+          margin: '0 10px 6px',
+          padding: '6px 10px',
+          border: '.5px solid var(--dsw-alias-state-error-primary, #d33)',
+          borderRadius: '8px',
+          background: 'var(--dsw-alias-bg-layer-2)',
+          color: 'var(--dsw-alias-label-secondary)',
+          fontSize: '12px',
+          lineHeight: '1.4',
+        },
+      }, t('status.unavailable'))
     }
 
     /**
@@ -620,6 +689,7 @@ window.__ModuleLoader__.load({
         conversation = ctx.get('conversation')
         if (conversation === undefined || typeof conversation.createDrafts !== 'function') {
           console.warn('[dsh-draft-keepalive] conversation service unavailable; persistence inactive')
+          reportStorageFailure('conversation service unavailable')
         }
         sessions = ctx.get('sessions')
         const locale = ctx.get('locale')

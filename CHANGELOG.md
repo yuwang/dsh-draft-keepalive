@@ -3,6 +3,22 @@
 本文件记录这个插件的所有公开改动。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.3.2] - 2026-12-11
+
+存储不可用时不再静默失效 —— 这正是此前草稿丢失却毫无提示的原因。
+
+### 修复 (Fixed)
+
+- 存储失败一律上报，并在输入框上方渲染一行可见提示（`status.unavailable`），`title` 里带具体原因。此前所有失败都被 `resolve(null)` 吞掉，界面照常，看起来像在工作。
+- 覆盖四条静默路径：`indexedDB` 不存在、`open` 报错/被阻塞、事务报错或中止、`conversation` 服务或 `inputActions.addAttachments` 缺失。
+- 订阅时序：恢复流程会同步上报失败，而订阅状态的 effect 排在它之后，导致状态变了却没人监听、提示永不出现。订阅时先回读一次当前状态。
+- 失败原因改用 `error.message` 提取，不再依赖 `instanceof Error`（跨 realm 时判断会失效）。
+- 存储正常时打一条 `storage ready`，便于确认它到底有没有在工作。
+
+### 其他 (Changed)
+
+- 新增 `verify.mjs`：用小号 React + 假 slot/locale/conversation/IndexedDB 跑 20 项检查，覆盖"失败必须可见"和"持久化-恢复往返"。上一版靠人工看界面，静默失效因此躺了两天。
+
 ## [0.3.1] - 2026-12-06
 
 修复放大视图底部显示 `viewer.counter` / `viewer.close` 原始 key 的问题。
