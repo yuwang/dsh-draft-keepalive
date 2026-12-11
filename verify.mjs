@@ -12,7 +12,10 @@
 import fs from 'node:fs'
 import vm from 'node:vm'
 
-const SOURCE = fs.readFileSync(new URL('./client.js', import.meta.url), 'utf8')
+const SOURCE = fs.readFileSync(
+  process.env.DK_SOURCE ?? new URL('./client.js', import.meta.url),
+  'utf8',
+)
 
 let failures = 0
 let checks = 0
