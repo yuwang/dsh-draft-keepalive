@@ -16,6 +16,8 @@ const SOURCE = fs.readFileSync(
   process.env.DK_SOURCE ?? new URL('./client.js', import.meta.url),
   'utf8',
 )
+// The retry window is 20 x 500 ms in production; shrink it so the suite stays fast.
+const SOURCE_FAST = SOURCE.replace('const SERVICE_RETRY_MS = 500', 'const SERVICE_RETRY_MS = 5')
 
 let failures = 0
 let checks = 0
@@ -230,7 +232,7 @@ function createIndexedDB({ failOnOpen = null } = {}) {
 
 /* ------------------------------------------------------------- fake runtime */
 
-async function load({ indexedDB, sessionId = 'session-1', withConversation = true, withInputActions = true } = {}) {
+async function load({ indexedDB, sessionId = 'session-1', withConversation = true, withInputActions = true, localeId = 'en' } = {}) {
   const react = createReact()
   const registrations = []
   const attachments = new Map()
@@ -270,7 +272,7 @@ async function load({ indexedDB, sessionId = 'session-1', withConversation = tru
   }
   if (indexedDB !== undefined) sandbox.indexedDB = indexedDB
   vm.createContext(sandbox)
-  vm.runInContext(SOURCE, sandbox)
+  vm.runInContext(SOURCE_FAST, sandbox)
   if (moduleFactory === null) throw new Error('client.js did not call __ModuleLoader__.load')
 
   const exportsObject = moduleFactory(name => {
@@ -291,7 +293,7 @@ async function load({ indexedDB, sessionId = 'session-1', withConversation = tru
   }
 
   const locale = {
-    getLocale: () => ({ id: 'en' }),
+    getLocale: () => ({ id: localeId }),
     register: () => () => {},
     bind: () => key => key,
   }
@@ -402,14 +404,35 @@ console.log('missing IndexedDB is visible')
   check('explains IndexedDB is missing', runtime.warnings.some(line => line.includes('IndexedDB')), runtime.warnings.join(' | '))
 }
 
-console.log('missing conversation service is visible')
+console.log('missing conversation service is retried, then reported')
 {
   const runtime = await load({ indexedDB: createIndexedDB(), withConversation: false })
   const instance = runtime.mount('draft-keepalive')
   await settle()
   runtime.react.flush()
-  check('renders a notice without the conversation service',
+  check('waits for the service instead of failing at once', instance.output === null,
+    text(instance.output))
+  // Outlast the (shortened) retry window so the final report lands.
+  await new Promise(resolve => setTimeout(resolve, 400))
+  await settle(10)
+  runtime.react.flush()
+  check('reports once the service never arrives',
     text(instance.output).includes('Draft backup is unavailable'), text(instance.output))
+  check('names the missing service', (instance.output?.props?.title ?? '').includes('conversation'),
+    instance.output?.props?.title)
+}
+
+console.log('the notice follows the interface language')
+{
+  const runtime = await load({
+    indexedDB: createIndexedDB({ failOnOpen: new Error('SecurityError: denied') }),
+    localeId: 'zh-CN',
+  })
+  const instance = runtime.mount('draft-keepalive')
+  await settle()
+  runtime.react.flush()
+  check('renders Chinese for a zh-CN locale', text(instance.output).includes('草稿备份不可用'),
+    text(instance.output))
 }
 
 console.log('missing input actions are visible')

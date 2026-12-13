@@ -55,16 +55,49 @@ window.__ModuleLoader__.load({
     const MAX_SESSION_BYTES = 25 * 1024 * 1024
     /** Stored records beyond this many are dropped, keeping the store bounded. */
     const MAX_SESSIONS = 40
+    /** How long to wait for the Conversation service to register after mount. */
+    const SERVICE_RETRIES = 20
+    const SERVICE_RETRY_MS = 500
     /** Records older than this are dropped on the next write. */
     const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 
     /** Assigned by `apply`. */
     let conversation
     let sessions
+    /** The plugin context, kept so services can be resolved when they are used. */
+    let appCtx = null
     /** Translator bound to the locale service, when it is reachable. */
     let bound = null
     /** Active locale id, used by the built-in fallback dictionary. */
     let language = 'en'
+
+    /**
+     * Resolve one service at the moment it is needed.
+     *
+     * Resolving once in `apply` is what broke this plugin on DSH 0.3.0-rc.1: the
+     * client half loads with `immediately: true`, so a service that registers a
+     * moment later read as absent and stayed absent for the life of the page.
+     * @param name - service key.
+     * @returns the service, or undefined while it is not there yet.
+     */
+    function service(name) {
+      try {
+        return appCtx === null || typeof appCtx.get !== 'function' ? undefined : appCtx.get(name)
+      } catch (_error) {
+        return undefined
+      }
+    }
+
+    /**
+     * The Conversation service, when it is usable.
+     * @returns the service, or undefined when it is missing or incomplete.
+     */
+    function conversationService() {
+      if (conversation === undefined) conversation = service('conversation')
+      return conversation !== undefined && typeof conversation.createDrafts === 'function'
+        ? conversation
+        : undefined
+    }
 
     /**
      * Translate one string, falling back to this plugin's own dictionary when
@@ -74,6 +107,9 @@ window.__ModuleLoader__.load({
      * @returns the localized text, never a bare key when a dictionary has it.
      */
     function t(key, params = {}) {
+      // Both are read on use: the locale service can register after this plugin
+      // does, and a value sampled once at apply time froze the UI in English.
+      if (bound === null) bindLocale()
       if (bound !== null) {
         try {
           const text = bound(key, params)
@@ -82,9 +118,38 @@ window.__ModuleLoader__.load({
           // Fall through to the built-in dictionary.
         }
       }
-      const short = String(language).toLowerCase()
+      const short = String(readLanguage()).toLowerCase()
       const dictionary = DICTS[short] ?? DICTS[short.split('-')[0]] ?? DICTS.en
       return interpolate(dictionary[key] ?? key, params)
+    }
+
+    /**
+     * Read the active locale id, refreshing the cached value when it appears.
+     * @returns the locale id used for the built-in dictionaries.
+     */
+    function readLanguage() {
+      const locale = service('locale')
+      if (locale !== undefined && typeof locale.getLocale === 'function') {
+        try {
+          const snapshot = locale.getLocale()
+          const id = snapshot?.id ?? snapshot?.locale ?? snapshot?.language
+          if (typeof id === 'string' && id !== '') language = id
+        } catch (_error) {
+          // Keep the last known id.
+        }
+      }
+      return language
+    }
+
+    /** Bind the translator once the locale service exposes one. */
+    function bindLocale() {
+      const locale = service('locale')
+      if (locale === undefined || typeof locale.bind !== 'function') return
+      try {
+        bound = locale.bind(NS)
+      } catch (_error) {
+        bound = null
+      }
     }
 
     /**
@@ -154,6 +219,12 @@ window.__ModuleLoader__.load({
       storageStatus.set({ failed: true, reason })
     }
 
+    /** Drop a reported failure once storage works again. */
+    function clearStorageFailure() {
+      if (!storageStatus.state.failed) return
+      storageStatus.set({ failed: false, reason: '' })
+    }
+
     let opening = null
 
     /**
@@ -174,6 +245,7 @@ window.__ModuleLoader__.load({
           }
           request.onsuccess = () => {
             console.info('[dsh-draft-keepalive] storage ready')
+            clearStorageFailure()
             resolve(request.result)
           }
           request.onerror = () => { reportStorageFailure(request.error); resolve(null) }
@@ -233,7 +305,9 @@ window.__ModuleLoader__.load({
      * @returns serialized files, an empty array for none, or null over the size budget.
      */
     async function serializeAttachments(ids) {
-      const attachments = conversation.resolveDraftAttachments(ids)
+      const service_ = conversationService()
+      if (service_ === undefined) return null
+      const attachments = service_.resolveDraftAttachments(ids)
       if (!Array.isArray(attachments) || attachments.length === 0) return []
       const files = []
       let total = 0
@@ -279,11 +353,14 @@ window.__ModuleLoader__.load({
         if (!Array.isArray(record.files) || record.files.length === 0) return
         if (!stillEmpty()) return
         const files = record.files.map(file => new File([file.bytes], file.name, { type: file.type }))
+        const live = conversationService()
+        if (live === undefined) return
+        if (sessions === undefined) sessions = service('sessions')
         const ordinary = sessions?.binding(sessionId)?.session?.getSnapshot?.().subagent === null
-        const drafts = conversation.createDrafts(sessionId, files, ordinary === true)
+        const drafts = live.createDrafts(sessionId, files, ordinary === true)
         if (!Array.isArray(drafts) || drafts.length === 0) return
         if (!actions.addAttachments(drafts.map(draft => draft.id))) {
-          conversation.releaseDraftAttachments(drafts)
+          live.releaseDraftAttachments(drafts)
         }
       } catch (error) {
         console.warn('[dsh-draft-keepalive] restore skipped:', error)
@@ -343,8 +420,23 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!usable || sessionId === undefined) return undefined
         let cancelled = false
-        void restoreDraft(sessionId, actions, () => latest.current.ids.length === 0)
-          .finally(() => { if (!cancelled) settled.current = true })
+        // The Conversation service can register after this plugin mounts, so a
+        // missing one is retried instead of reported: on DSH 0.3.0-rc.1 the
+        // single early sample turned a load-order race into a permanent failure.
+        const attempt = remaining => {
+          if (cancelled) return
+          if (conversationService() === undefined) {
+            if (remaining > 0) {
+              setTimeout(() => { attempt(remaining - 1) }, SERVICE_RETRY_MS)
+            } else {
+              reportStorageFailure('conversation service never arrived')
+            }
+            return
+          }
+          void restoreDraft(sessionId, actions, () => latest.current.ids.length === 0)
+            .finally(() => { if (!cancelled) settled.current = true })
+        }
+        attempt(SERVICE_RETRIES)
         return () => { cancelled = true }
       }, [usable, sessionId])
 
@@ -695,12 +787,11 @@ window.__ModuleLoader__.load({
           }
         }
 
-        conversation = ctx.get('conversation')
-        if (conversation === undefined || typeof conversation.createDrafts !== 'function') {
-          console.warn('[dsh-draft-keepalive] conversation service unavailable; persistence inactive')
-          reportStorageFailure('conversation service unavailable')
-        }
-        sessions = ctx.get('sessions')
+        appCtx = ctx
+        // Not sampled once any more: services register after an `immediately`
+        // plugin loads, so a missing service now only means "not yet".
+        conversation = service('conversation')
+        sessions = service('sessions')
         const locale = ctx.get('locale')
         if (locale !== undefined) {
           try {
